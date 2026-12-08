@@ -69,8 +69,9 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
 )
+from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
-from homeassistant.helpers.script import Script
+from homeassistant.helpers.script import Script, async_validate_actions_config
 from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
@@ -220,6 +221,16 @@ PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
 )
 
 
+async def _async_create_script(hass, actions, name):
+    """Validate an action sequence and create the script that runs it."""
+    try:
+        actions = await async_validate_actions_config(hass, actions)
+    except (vol.Invalid, HomeAssistantError) as err:
+        _LOGGER.error("Invalid action for %s: %s", name, err)
+        return None
+    return Script(hass, actions, name, "media_player")
+
+
 def setup_platform(hass, config, add_entities, discovery_info=None):
     """Set up the Samsung TV platform."""
     _LOGGER.debug("function setup_platform")
@@ -254,9 +265,13 @@ def setup_platform(hass, config, add_entities, discovery_info=None):
         turn_on_action = config.get(CONF_TURN_ON_ACTION)
         turn_off_action = config.get(CONF_TURN_OFF_ACTION)
         if turn_on_action:
-            turn_on_action = Script(hass, turn_on_action, name, 'media_player')
+            turn_on_action = asyncio.run_coroutine_threadsafe(
+                _async_create_script(hass, turn_on_action, name), hass.loop
+            ).result()
         if turn_off_action:
-            turn_off_action = Script(hass, turn_off_action, name, 'media_player')
+            turn_off_action = asyncio.run_coroutine_threadsafe(
+                _async_create_script(hass, turn_off_action, name), hass.loop
+            ).result()
     elif discovery_info is not None:
         tv_name = discovery_info.get("name")
         model = discovery_info.get("model_name")
@@ -304,11 +319,14 @@ async def async_setup_entry(hass, entry, async_add_entities):
     key_power_off = data.get(CONF_KEY_POWER_OFF, DEFAULT_KEY_POWER_OFF)
     key_press_delay_ms = data.get(CONF_KEY_PRESS_DELAY_MS, DEFAULT_KEY_PRESS_DELAY_MS)
     turn_on_action_config = data.get(CONF_TURN_ON_ACTION)
-    turn_on_action = (
-        Script(hass, turn_on_action_config, name, "media_player")
-        if turn_on_action_config
-        else None
-    )
+    turn_on_action = None
+    if turn_on_action_config:
+        try:
+            turn_on_action_config = cv.SCRIPT_SCHEMA(turn_on_action_config)
+        except vol.Invalid as err:
+            _LOGGER.error("Invalid action for %s: %s", name, err)
+        else:
+            turn_on_action = await _async_create_script(hass, turn_on_action_config, name)
 
     try:
         ipaddress.ip_address(host)
